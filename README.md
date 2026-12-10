@@ -12,8 +12,8 @@ Case management for complaints against advocates in Kenya. Members of the public
 | Staff sign-in with roles | Built (local accounts) |
 | Staff dashboard, case queue, case workspace | In progress |
 | Advocate profiles, case clocks, administration | In progress |
-| Data service (API, database, auth, files) | To build: see `docs/BACKEND.md` |
-| AI triage service | Rule-based now; model-backed service planned |
+| Data service (API, SQLite, sessions, files) | Backend API implemented; frontend store remains local demo data |
+| AI triage service | Rule-based; optional privacy-redacted model tool calling for the navigator |
 
 ## What makes it different
 
@@ -29,9 +29,16 @@ Requires Node 20.19+ or 22.12+.
 ```bash
 npm install
 npm run dev      # http://localhost:5173
+npm run api      # API at http://127.0.0.1:4000 (configure .env first)
+npm run test:api # navigator routing tests
 npm run build    # type-check and production build
 npm run lint
 ```
+
+See [docs/BACKEND.md](docs/BACKEND.md) for API routes, bootstrap administrator
+setup, environment variables, security boundaries, and current limitations.
+The Vite dev server proxies `/api` to the backend; the existing browser-local
+case store has not yet been migrated to call it.
 
 Staff workspace (`/#/staff`), local accounts, password `Ulinzi#2026` for all:
 

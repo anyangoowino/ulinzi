@@ -1,53 +1,112 @@
-# Backend handoff
+# Backend API
 
-The frontend keeps its data in the browser through `src/store/CaseStore.tsx`. Each function in that store becomes one call to this API. The shapes are in `src/types/index.ts` and the fixed lists in `src/lib/constants.ts`: please use the same names and values.
+The API is an Express service backed by SQLite. It is implemented in `server/`
+and listens on `127.0.0.1:4000` by default. It shares the current case status,
+category, stage, role, advocate-matching and rule-triage definitions from `src/`.
+The existing React store still runs its demo data locally; it is not connected
+to this API yet.
 
-## Endpoints (proposal)
+## Run locally
 
-| Method and path | Who | Replaces | Notes |
-|---|---|---|---|
-| `POST /api/complaints` | public | `submitComplaint` | Multipart (files). Returns `{ reference, trackingCode }`. Runs advocate matching and triage. |
-| `POST /api/track` | public | `findForTracking` | Body `{ reference, code }`. Returns the public fields only. Rate limited. |
-| `POST /api/auth/login`, `/logout`, `GET /api/auth/me` | staff | `login`, `logout` | Server-side sessions or JWT in an httpOnly cookie. |
-| `GET /api/complaints`, `GET /api/complaints/:id` | staff | `complaints` | Filters: status, owner, text search. |
-| `PATCH /api/complaints/:id/status` | officer+ | `setStatus` | Body `{ status }`. Public audit event. |
-| `PATCH /api/complaints/:id/stage` | officer+ | `setStage` | Restarts the stage clock. |
-| `PATCH /api/complaints/:id/owner` | supervisor+ | `assign` | Body `{ owner }` or `null`. |
-| `POST /api/complaints/:id/notes` | officer+ | `addNote` | `kind`: `note` or `communication`. |
-| `POST /api/complaints/:id/clock/pause`, `/resume` | officer+ | `pauseClock`, `resumeClock` | Pause needs a reason. |
-| `POST /api/complaints/:id/ai/review` | officer+ | `reviewAi` | Body `{ decision: "approved" \| "rejected" }`. |
-| `POST /api/complaints/:id/advocate/link` | officer+ | `linkAdvocate` | Body `{ advocateId }`. |
-| `POST /api/complaints/:id/advocate/separate` | officer+ | `keepAdvocateSeparate` | |
-| `GET /api/advocates`, `GET /api/advocates/:id` | staff | `advocates` | |
-| `GET /api/audit` | admin, auditor | audit trail | Read only. |
+Requires Node 20.19+ or 22.12+.
 
-## Rules the server must enforce
+1. Copy `.env.example` to `.env`.
+2. Set `BOOTSTRAP_ADMIN_EMAIL` and a unique `BOOTSTRAP_ADMIN_PASSWORD` of at
+   least 14 characters. The first configured account is created as an
+   Administrator; subsequent starts do not reset its password.
+3. Run `npm run api` and check `GET http://127.0.0.1:4000/api/health`.
+4. Run `npm run test:api` for navigator routing tests.
 
-1. **Permissions on the server.** The frontend hides buttons, but only the server enforces roles (see `STAFF_ROLES`): auditors read only, only supervisors and administrators assign.
-2. **The audit trail is append only.** The server writes every audit event, taking the actor from the session and the time from the server clock, never from the request. Each event has a `public` flag; the tracking endpoint returns only events where it is true.
-3. **Tracking codes.** Store only a hash of the code. Return the code once, at submission. Return the same generic error whether the reference or the code is wrong, and limit attempts per IP and per reference.
-4. **Public tracking returns only** `reference`, `title`, `category`, `status`, `createdAt` and public audit events. Never the narrative, complainant details or notes.
-5. **Advocate matching** follows `resolveAdvocate` in `src/lib/match.ts`: a number match is confirmed, a similar name with the same firm or town is probable, a name alone creates a record flagged for officer review, and a different number is never linked. Please port this logic exactly.
-6. **Files.** Validate type and size (10 MB, 5 files), store outside the web root, scan if possible, serve through authenticated URLs.
-7. **Personal data (Data Protection Act, 2019).** Collect only what is needed, record consent, set a retention period, and keep complainant details visible to staff only.
+Never commit `.env`, the SQLite database, session data, uploaded documents, or
+model keys. Uploaded documents are stored outside the web root in
+`private-uploads/` by default and are only served to signed-in staff.
 
-## AI triage
+## API
 
-`src/lib/triage.ts` is rule-based today. The backend exposes the same result shape (`AiSuggestion`) from a model-backed service: category, one-line summary, missing information, confidence and `source: "model"`. Redact names, phone numbers and ID numbers before sending text to an external model. Keep API keys on the server only. A suggestion is always `pending` until an officer approves or rejects it.
+All routes are prefixed with `/api`. JSON request bodies are used unless the
+route says multipart. Errors have the shape `{ "error": "..." }`.
 
-## Environment
+| Method and path | Access | Purpose |
+|---|---|---|
+| `GET /health` | public | Liveness |
+| `POST /auth/login`, `POST /auth/logout`, `GET /auth/me` | public/session | Staff sessions use opaque, hashed server-side tokens in HttpOnly, SameSite cookies |
+| `GET/POST /staff-users` | administrator | List or create staff accounts |
+| `POST /navigator` | public, rate limited | `{ "text": "..." }` → constrained route, parameters, clarification and evidence guidance |
+| `POST /complaints` | public, rate limited | Multipart complaint fields and up to 5 `files`; consent is required |
+| `POST /track` | public, rate limited | `{ "reference": "...", "code": "..." }`; returns public fields and public audit events only |
+| `POST /evidence` | public, rate limited | Multipart `reference`, `code` and up to 5 `files` for an existing case |
+| `GET /files/:id` | staff | Download an attachment |
+| `GET /complaints`, `GET /complaints/:id` | staff | Search/filter complaints and view staff-only case details |
+| `PATCH /complaints/:id/status`, `/stage`, `/owner` | editor / supervisor | Update status, case clock stage or assignment |
+| `POST /complaints/:id/notes` | editor | Add an internal note or communication record |
+| `POST /complaints/:id/clock/pause`, `/resume` | editor | Pause with a reason or resume the case clock |
+| `POST /complaints/:id/ai/review` | editor | Approve or reject a pending triage suggestion |
+| `POST /complaints/:id/advocate/link`, `/separate` | editor | Link an advocate record or keep this case on a separate record |
+| `GET /advocates`, `GET /advocates/:id` | staff | Search and view advocate records |
+| `GET /verify-advocate?q=...` | public, rate limited | Search local records; explicitly not a live LSK register |
+| `GET /hearings` | public | Public calendar items; case-specific hearings require `reference` and `code` query parameters |
+| `POST /hearings` | editor | Schedule a mediation, mention, summons or tribunal session |
+| `GET /help-guides` | public | Plain-language mandate, document and process guidance |
+| `GET /audit` | administrator or auditor | Read-only audit trail |
 
-```
-VITE_API_URL=http://localhost:4000      # frontend: base URL of the API
-DATABASE_URL=...                         # backend only
-SESSION_SECRET=...                       # backend only
-MODEL_API_KEY=...                        # backend only, never in the frontend
-```
+`POST /complaints` accepts `complainantName`, `email`, optional `phone`,
+`advocateName`, optional `firm`, `category`, `title`, `narrative`, optional
+`amountInvolved`, and `consent=true`. It returns `{ reference, trackingCode }`;
+the tracking code is never stored in clear text or returned again. Tracking
+errors do not disclose whether the reference or code was incorrect. Attempts
+are limited per IP and reference.
 
-## Suggested order of work
+## Security and handling
 
-1. Database tables from `src/types/index.ts` and seed them from `src/data/seed.ts`.
-2. Auth and roles, then `POST /api/complaints` and `POST /api/track`.
-3. Staff read endpoints, then the update endpoints.
-4. Audit log, file storage, rate limiting.
-5. AI triage service.
+- Server authorization enforces roles: auditors are read-only; only
+  supervisors and administrators can assign; only administrators manage staff.
+- Session tokens and tracking codes are randomly generated and stored as
+  cryptographic hashes. Login, tracking, and public operations are rate limited.
+- Audit events take their actor and timestamp from the server and have SQLite
+  triggers preventing edits or deletion. Only explicitly public events appear
+  in tracking responses.
+- Tracking responses include only `reference`, `title`, `category`, `status`,
+  `createdAt`, and public audit events.
+- Uploads are limited to five files and 10 MB per file, checked against
+  extension, MIME type and file signature, stored outside the web root, and
+  served as authenticated downloads. Malware scanning requires an external
+  scanner and is not configured in this prototype.
+- Consent time and a seven-year retention date are recorded with each complaint.
+  The retention date is a placeholder policy value and must be reviewed by ACC
+  counsel before deployment; automatic expiry/deletion is not configured.
+- The navigator uses local English/Kiswahili intent rules when no model key is
+  configured. If `MODEL_API_KEY` is explicitly configured, it makes a server-
+  side function/tool call to `MODEL_API_URL` (OpenAI-compatible Chat
+  Completions; defaults to OpenAI) using `MODEL_NAME`. Names, contact details,
+  national-ID-like numbers, and case references are masked before the request.
+  Advocate names and case references needed for navigation are extracted
+  locally and restored only in the response. A provider failure returns an
+  error rather than silently pretending the model succeeded.
+- The navigator can only return one of the allowlisted portal routes. It never
+  submits complaints. Suggestions use the existing rule-based `triage()` and
+  remain pending until an officer reviews them.
+- Advocate verification searches local records only. Seed advocates are
+  fictional and display `Unverified`; check the Law Society of Kenya register
+  for authoritative current status.
+
+## Configuration
+
+| Variable | Default | Description |
+|---|---|---|
+| `API_HOST` | `127.0.0.1` | Bind address |
+| `API_PORT` | `4000` | Listen port |
+| `DATABASE_PATH` | `data/ulinzi.sqlite` | SQLite database file |
+| `FILE_STORAGE_PATH` | `private-uploads` | Private uploaded-file directory |
+| `API_CORS_ORIGINS` | `http://localhost:5173,http://127.0.0.1:5173` | Comma-separated browser origins |
+| `BOOTSTRAP_ADMIN_EMAIL` | unset | Create initial administrator when no account with that email exists |
+| `BOOTSTRAP_ADMIN_PASSWORD` | unset | Initial password; minimum 14 characters |
+| `BOOTSTRAP_ADMIN_NAME` | `ACC Administrator` | Initial administrator name |
+| `MODEL_API_KEY` | unset | Opt in to server-side model tool calling |
+| `MODEL_API_URL` | OpenAI Chat Completions URL | Compatible model endpoint |
+| `MODEL_NAME` | `gpt-4o-mini` | Model name sent to the configured endpoint |
+| `TRUST_PROXY` | `false` | Set `true` only behind a trusted reverse proxy |
+
+The API does not include production email delivery, malware scanning, automated
+retention deletion, external LSK data integration, or frontend data-store
+migration. Review security, privacy, retention and deployment controls before
+handling real complainant information.
